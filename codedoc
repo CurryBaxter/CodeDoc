@@ -1,0 +1,116 @@
+#!/bin/bash
+
+# Check for the correct number of arguments
+if [ "$#" -ne 3 ]; then
+    echo "Usage: $0 <language> <source_directory> <output_file.pdf>"
+    echo "Languages: python, django, javascript, go"
+    echo "Example:   $0 django ./my_project project_code.pdf"
+    exit 1
+fi
+
+# --- Arguments ---
+# Normalize language input to lowercase
+LANGUAGE=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+SOURCE_DIR="$2"
+OUTPUT_PDF="$3"
+
+# --- Dependency Checks (Good practice to keep) ---
+if ! command -v enscript &> /dev/null; then
+    echo "Error: 'enscript' is not installed."
+    exit 1
+fi
+if ! command -v ps2pdf &> /dev/null; then
+    echo "Error: 'ps2pdf' (from ghostscript) is not installed."
+    exit 1
+fi
+# -------------------------------------------------
+
+# --- Configuration ---
+FILE_PATTERN=""
+HIGHLIGHT_SYNTAX=""
+# Array to hold all exclusion patterns
+EXCLUDE_PATHS=()
+
+# General exclusions for any project
+EXCLUDE_PATHS+=("*/.git/*")
+EXCLUDE_PATHS+=("*/.vscode/*")
+EXCLUDE_PATHS+=("*/__pycache__/*")
+
+# --- Language/Framework Specific Configuration ---
+case "$LANGUAGE" in
+    python)
+        FILE_PATTERN="*.py"
+        HIGHLIGHT_SYNTAX="python"
+        EXCLUDE_PATHS+=("*/venv/*")
+        EXCLUDE_PATHS+=("*/.mypy_cache/*")
+        ;;
+
+    django)
+        FILE_PATTERN="*.py"
+        HIGHLIGHT_SYNTAX="python"
+        EXCLUDE_PATHS+=("*/venv/*")
+        EXCLUDE_PATHS+=("*/migrations/*") # Django-specific
+        EXCLUDE_PATHS+=("*/manage.py")    # Django-specific
+        EXCLUDE_PATHS+=("*.sqlite3")    # Django-specific
+        ;;
+
+    javascript|js|react)
+        FILE_PATTERN="*.js"
+        HIGHLIGHT_SYNTAX="javascript"
+        EXCLUDE_PATHS+=("*/node_modules/*")
+        EXCLUDE_PATHS+=("*/build/*")
+        EXCLUDE_PATHS+=("*/dist/*")
+        ;;
+
+    go|golang)
+        FILE_PATTERN="*.go"
+        HIGHLIGHT_SYNTAX="go"
+        EXCLUDE_PATHS+=("*/vendor/*")
+        ;;
+        
+    *)
+        echo "Error: Unsupported language '$LANGUAGE'."
+        echo "Supported: python, django, javascript, go"
+        exit 1
+        ;;
+esac
+
+echo "Language set to: $LANGUAGE"
+echo "Finding all '$FILE_PATTERN' files in '$SOURCE_DIR'..."
+echo "Excluding patterns: ${EXCLUDE_PATHS[*]}"
+echo "Generating $OUTPUT_PDF..."
+
+# --- Build the dynamic find command ---
+# This loop converts the EXCLUDE_PATHS array into find arguments
+# e.g., -path '*/venv/*' -prune
+FIND_EXCLUDES=()
+for pattern in "${EXCLUDE_PATHS[@]}"; do
+    FIND_EXCLUDES+=(-path "$pattern" -prune)
+done
+
+# --- Execute the Pipeline ---
+#
+# 1. find:
+#    \( "${FIND_EXCLUDES[@]}" \) -o ...
+#    This finds all paths in the exclude array and "prunes" them
+#    (stops find from descending into them). The -o means "OR".
+#
+#    \( -type f -name "$FILE_PATTERN" -print0 \)
+#    ...find a file matching our file pattern and print it (null-terminated).
+#
+# 2. xargs -0: Reads the null-terminated paths
+# 3. enscript: Formats and highlights the code, piping to stdout
+# 4. ps2pdf: Converts the PostScript stream from stdin to the final PDF
+#
+find "$SOURCE_DIR" \( "${FIND_EXCLUDES[@]}" \) -o \
+    \( -type f -name "$FILE_PATTERN" -print0 \) | \
+    xargs -0 enscript --color -B --highlight="$HIGHLIGHT_SYNTAX" -o - | \
+    ps2pdf - "$OUTPUT_PDF"
+
+# --- Final Check ---
+if [ $? -eq 0 ]; then
+    echo "PDF generated successfully: $OUTPUT_PDF"
+else
+    echo "Error: PDF generation failed."
+    exit 1
+fi
